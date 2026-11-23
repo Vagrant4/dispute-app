@@ -31,7 +31,11 @@ adminRouter.post('/login', adminLoginLimiter, async (req, res, next) => {
       email: String(req.body?.email ?? ''),
       password: String(req.body?.password ?? '')
     });
-    setAuthCookie(res, { id: user.id, email: user.email, role: user.role });
+    setAuthCookie(
+      res,
+      { id: user.id, email: user.email, role: user.role },
+      { rememberMe: req.body?.rememberMe === true }
+    );
     res.json({ user });
   } catch (error) {
     next(error);

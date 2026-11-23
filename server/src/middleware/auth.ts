@@ -16,7 +16,14 @@ interface AuthTokenPayload extends jwt.JwtPayload {
   role: AuthUser['role'];
 }
 
-export function signAuthToken(user: AuthUser): string {
+export const defaultSessionDays = 7;
+export const rememberedAdminSessionDays = 30;
+
+export interface AuthSessionOptions {
+  rememberMe?: boolean;
+}
+
+export function signAuthToken(user: AuthUser, options: AuthSessionOptions = {}): string {
   return jwt.sign(
     {
       email: user.email,
@@ -25,7 +32,7 @@ export function signAuthToken(user: AuthUser): string {
     env.jwtSecret,
     {
       subject: user.id,
-      expiresIn: env.jwtExpiresIn
+      expiresIn: options.rememberMe ? '30d' : env.jwtExpiresIn
     }
   );
 }
@@ -51,12 +58,17 @@ export function getAuthUserFromRequest(req: Request): AuthUser | null {
   return verifyAuthToken(token);
 }
 
-export function setAuthCookie(res: Response, user: AuthUser): void {
-  res.cookie(authCookieName, signAuthToken(user), {
+export function setAuthCookie(
+  res: Response,
+  user: AuthUser,
+  options: AuthSessionOptions = {}
+): void {
+  const sessionDays = options.rememberMe ? rememberedAdminSessionDays : defaultSessionDays;
+  res.cookie(authCookieName, signAuthToken(user, options), {
     httpOnly: true,
     sameSite: 'lax',
     secure: isProduction,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge: sessionDays * 24 * 60 * 60 * 1000,
     path: '/'
   });
 }
