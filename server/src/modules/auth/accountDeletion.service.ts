@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import bcrypt from 'bcryptjs';
 import { env } from '../../config/env.js';
 import { prisma } from '../../db/prisma.js';
+import { sanitizeLogMessage } from '../../utils/logSanitize.js';
 import { AuthServiceError } from './auth.service.js';
 
 type StagedDirectory = {
@@ -143,22 +144,168 @@ export async function deleteRevenueCatCustomer(input: {
     return;
   }
 
-  const response = await (input.fetcher ?? fetch)(
-    `https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(input.appUserId)}`,
-    {
-      method: 'DELETE',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${input.secretApiKey}`
+  let response: Response;
+  try {
+    response = await (input.fetcher ?? fetch)(
+      `https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(input.appUserId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${input.secretApiKey}`
+        }
       }
-    }
-  );
+    );
+  } catch (error) {
+    logRevenueCatNetworkFailure(error, input);
+    throwRevenueCatDeletionFailure();
+  }
+
   if (response.ok || response.status === 404) return;
 
+  await logRevenueCatHttpFailure(response, input);
+  throwRevenueCatDeletionFailure();
+}
+
+function throwRevenueCatDeletionFailure(): never {
   throw new AuthServiceError(
     'Unable to complete subscription data deletion. No Dispute account data was deleted.',
     502
   );
+}
+
+async function logRevenueCatHttpFailure(
+  response: Response,
+  input: { appUserId: string; secretApiKey: string }
+): Promise<void> {
+  const details = parseRevenueCatError(await readResponseText(response));
+  const redactions = [input.appUserId, input.secretApiKey];
+  console.error(JSON.stringify({
+    event: 'account_deletion.revenuecat_failed',
+    status: response.status,
+    ...(details.code === undefined
+      ? {}
+      : {
+          code: typeof details.code === 'string'
+            ? sanitizeLogMessage(details.code, { redactions })
+            : details.code
+        }),
+    ...(details.message === undefined
+      ? {}
+      : { message: sanitizeLogMessage(details.message, { redactions }) }),
+    appUserId: maskLogIdentifier(input.appUserId),
+    kind: 'http'
+  }));
+}
+
+function logRevenueCatNetworkFailure(
+  error: unknown,
+  input: { appUserId: string; secretApiKey: string }
+): void {
+  const details = getNetworkErrorDetails(error);
+  const redactions = [input.appUserId, input.secretApiKey];
+  console.error(JSON.stringify({
+    event: 'account_deletion.revenuecat_failed',
+    name: sanitizeLogMessage(details.name, { redactions }),
+    message: sanitizeLogMessage(details.message, { redactions }),
+    appUserId: maskLogIdentifier(input.appUserId),
+    kind: 'network'
+  }));
+}
+
+function parseRevenueCatError(body: string | null): {
+  code?: number | string;
+  message?: string;
+} {
+  if (!body) return {};
+
+  try {
+    const parsed = JSON.parse(body);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const error = parsed as Record<string, unknown>;
+    return {
+      ...(typeof error.code === 'number' || typeof error.code === 'string'
+        ? { code: error.code }
+        : {}),
+      ...(typeof error.message === 'string' ? { message: error.message } : {})
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function readResponseText(response: Response): Promise<string | null> {
+  const body = response.body;
+  if (!body) return null;
+
+  const maxBytes = 2_048;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytesRead = 0;
+  let complete = false;
+
+  try {
+    while (bytesRead < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) {
+        complete = true;
+        break;
+      }
+      const chunk = value.slice(0, maxBytes - bytesRead);
+      chunks.push(chunk);
+      bytesRead += chunk.byteLength;
+    }
+  } catch {
+    return null;
+  } finally {
+    if (!complete) {
+      await reader.cancel().catch(() => undefined);
+    }
+    reader.releaseLock();
+  }
+
+  const contents = new Uint8Array(bytesRead);
+  let offset = 0;
+  for (const chunk of chunks) {
+    contents.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(contents);
+}
+
+function maskLogIdentifier(value: string): string {
+  return value.length > 4 ? `${value.slice(0, 4)}***` : '***';
+}
+
+function safeErrorMessage(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return 'Unable to read network error message';
+  }
+}
+
+function getNetworkErrorDetails(error: unknown): { name: string; message: string } {
+  try {
+    if (error instanceof Error) {
+      return {
+        name: safeErrorProperty(error, 'name', 'Error'),
+        message: safeErrorProperty(error, 'message', 'Unable to read network error message')
+      };
+    }
+  } catch {
+    return { name: 'UnknownError', message: 'Unable to read network error message' };
+  }
+
+  return { name: 'UnknownError', message: safeErrorMessage(error) };
+}
+
+function safeErrorProperty(error: Error, property: 'name' | 'message', fallback: string): string {
+  try {
+    return typeof error[property] === 'string' ? error[property] : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function toAccountDeletionResult(receipt: {

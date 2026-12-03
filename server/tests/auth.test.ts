@@ -3,11 +3,14 @@ import type { AddressInfo } from 'node:net';
 import { access, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { Router } from 'express';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../src/db/prisma.js';
 import { env } from '../src/config/env.js';
 import { requireUser } from '../src/middleware/requireUser.js';
-import { deleteRevenueCatCustomer } from '../src/modules/auth/accountDeletion.service.js';
+import {
+  deleteAccountWithCredentials,
+  deleteRevenueCatCustomer
+} from '../src/modules/auth/accountDeletion.service.js';
 import { normalizeAppFirstUseAt } from '../src/modules/auth/auth.service.js';
 
 describe('guest trial registration anchor', () => {
@@ -708,6 +711,283 @@ describe('auth API', () => {
       nodeEnv: 'production',
       secretApiKey: ''
     })).rejects.toMatchObject({ statusCode: 503 });
+  });
+
+  it('logs a sanitized RevenueCat 401 response and fails closed', async () => {
+    const appUserId = 'cmx7czp3f0000me3mcukszex6';
+    const secretApiKey = 'sk_abcdefghijklmnopqrstuvwxyz123456';
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId,
+        nodeEnv: 'production',
+        secretApiKey,
+        fetcher: async () => Response.json({
+          code: 7225,
+          message: `Invalid API key ${secretApiKey} for user ${appUserId}`
+        }, { status: 401 })
+      })).rejects.toMatchObject({
+        statusCode: 502,
+        message: 'Unable to complete subscription data deletion. No Dispute account data was deleted.'
+      });
+
+      const loggedLine = String(errorLog.mock.calls[0]?.[0]);
+      expect(JSON.parse(loggedLine)).toMatchObject({
+        event: 'account_deletion.revenuecat_failed',
+        status: 401,
+        code: 7225,
+        appUserId: 'cmx7***',
+        kind: 'http'
+      });
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      expect(loggedLine).not.toContain(secretApiKey);
+      expect(loggedLine).not.toContain(`Bearer ${secretApiKey}`);
+      expect(loggedLine).not.toContain(appUserId);
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it.each([403, 429, 500])('logs RevenueCat HTTP %i failures and returns 502', async (status) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'cmx7czp3f0000me3mcukszex6',
+        nodeEnv: 'production',
+        secretApiKey: 'sk_abcdefghijklmnopqrstuvwxyz123456',
+        fetcher: async () => Response.json({ code: 'provider_error', message: 'Request failed' }, { status })
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      expect(JSON.parse(String(errorLog.mock.calls[0]?.[0]))).toMatchObject({
+        status,
+        kind: 'http'
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('logs no body content when a RevenueCat error response is not JSON', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'cmx7czp3f0000me3mcukszex6',
+        nodeEnv: 'production',
+        secretApiKey: 'sk_abcdefghijklmnopqrstuvwxyz123456',
+        fetcher: async () => new Response('<html>Internal error</html>', { status: 500 })
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      expect(JSON.parse(String(errorLog.mock.calls[0]?.[0]))).toEqual({
+        event: 'account_deletion.revenuecat_failed',
+        status: 500,
+        appUserId: 'cmx7***',
+        kind: 'http'
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('sanitizes a string RevenueCat error code before logging it', async () => {
+    const secretApiKey = 'sk_abcdefghijklmnopqrstuvwxyz123456';
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'cmx7czp3f0000me3mcukszex6',
+        nodeEnv: 'production',
+        secretApiKey,
+        fetcher: async () => Response.json({ code: secretApiKey, message: 'Request failed' }, { status: 401 })
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      const loggedLine = String(errorLog.mock.calls[0]?.[0]);
+      expect(JSON.parse(loggedLine)).toMatchObject({ code: '[redacted]' });
+      expect(loggedLine).not.toContain(secretApiKey);
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('strips control characters and truncates RevenueCat error messages', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const message = `Failure\n${Array.from({ length: 200 }, () => 'details').join(' ')}`;
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'cmx7czp3f0000me3mcukszex6',
+        nodeEnv: 'production',
+        secretApiKey: 'sk_abcdefghijklmnopqrstuvwxyz123456',
+        fetcher: async () => Response.json({ code: 7225, message }, { status: 401 })
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      const loggedMessage = JSON.parse(String(errorLog.mock.calls[0]?.[0])).message;
+      expect(loggedMessage).toHaveLength(160);
+      expect(loggedMessage).not.toMatch(/[\r\n]/);
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('logs a sanitized network failure and returns 502', async () => {
+    const appUserId = 'cmx7czp3f0000me3mcukszex6';
+    const secretApiKey = 'sk_abcdefghijklmnopqrstuvwxyz123456';
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId,
+        nodeEnv: 'production',
+        secretApiKey,
+        fetcher: async () => {
+          throw new Error(`Bearer ${secretApiKey} failed for ${appUserId}`);
+        }
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      const loggedLine = String(errorLog.mock.calls[0]?.[0]);
+      expect(JSON.parse(loggedLine)).toMatchObject({
+        event: 'account_deletion.revenuecat_failed',
+        name: 'Error',
+        appUserId: 'cmx7***',
+        kind: 'network'
+      });
+      expect(loggedLine).not.toContain(secretApiKey);
+      expect(loggedLine).not.toContain(appUserId);
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('fails closed when a network rejection cannot be converted to text', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'cmx7czp3f0000me3mcukszex6',
+        nodeEnv: 'production',
+        secretApiKey: 'sk_abcdefghijklmnopqrstuvwxyz123456',
+        fetcher: async () => {
+          throw Object.create(null);
+        }
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorLog.mock.calls[0]?.[0]))).toMatchObject({
+        kind: 'network',
+        name: 'UnknownError'
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('fails closed when inspecting a network rejection throws', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const rejection = new Proxy({}, {
+      getPrototypeOf() {
+        throw new Error('unreadable rejection');
+      }
+    });
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'cmx7czp3f0000me3mcukszex6',
+        nodeEnv: 'production',
+        secretApiKey: 'sk_abcdefghijklmnopqrstuvwxyz123456',
+        fetcher: async () => {
+          throw rejection;
+        }
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      expect(errorLog).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorLog.mock.calls[0]?.[0]))).toMatchObject({
+        kind: 'network',
+        name: 'UnknownError'
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('does not reveal a short app user ID in a RevenueCat failure log', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'abc',
+        nodeEnv: 'production',
+        secretApiKey: 'sk_abcdefghijklmnopqrstuvwxyz123456',
+        fetcher: async () => Response.json({ code: 7225, message: 'Request failed' }, { status: 401 })
+      })).rejects.toMatchObject({ statusCode: 502 });
+
+      const loggedLine = String(errorLog.mock.calls[0]?.[0]);
+      expect(JSON.parse(loggedLine)).toMatchObject({ appUserId: '***' });
+      expect(loggedLine).not.toContain('abc');
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it.each([
+    ['200', () => Response.json({ deleted: true })],
+    ['404', () => new Response(null, { status: 404 })]
+  ])('does not log for RevenueCat %s responses', async (_label, createResponse) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(deleteRevenueCatCustomer({
+        appUserId: 'cmx7czp3f0000me3mcukszex6',
+        nodeEnv: 'production',
+        secretApiKey: 'sk_abcdefghijklmnopqrstuvwxyz123456',
+        fetcher: async () => createResponse()
+      })).resolves.toBeUndefined();
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('leaves account data in place when RevenueCat customer deletion fails', async () => {
+    const previousSecretApiKey = env.revenueCat.secretApiKey;
+    const secretApiKey = 'sk_abcdefghijklmnopqrstuvwxyz123456';
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    (env.revenueCat as { secretApiKey: string }).secretApiKey = secretApiKey;
+
+    try {
+      await registerAndVerify('credentials-fail-closed@example.com');
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { email: 'credentials-fail-closed@example.com' }
+      });
+      await prisma.company.create({
+        data: {
+          userId: user.id,
+          name: 'Fail Closed Company',
+          contactPerson: 'Test Contact',
+          email: 'contact@example.com',
+          phone: '+65 9000 0000',
+          address: 'Test address',
+          notes: ''
+        }
+      });
+
+      const fetcher = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('RevenueCat unavailable'));
+      try {
+        await expect(deleteAccountWithCredentials({
+          email: 'credentials-fail-closed@example.com',
+          password: 'Password123!'
+        })).rejects.toMatchObject({ statusCode: 502 });
+      } finally {
+        fetcher.mockRestore();
+      }
+
+      expect(await prisma.user.findUnique({ where: { id: user.id } })).not.toBeNull();
+      expect(await prisma.company.count({ where: { userId: user.id } })).toBe(1);
+    } finally {
+      (env.revenueCat as { secretApiKey: string }).secretApiKey = previousSecretApiKey;
+      errorLog.mockRestore();
+    }
   });
 
   it('allows permanent deletion through the public web form with valid credentials', async () => {
