@@ -4,6 +4,7 @@ import { Prisma, UserStatus, type User } from '@prisma/client';
 import { env } from '../../config/env.js';
 import { prisma } from '../../db/prisma.js';
 import { isValidInternationalPhone } from '../../utils/phone.js';
+import { isPrelaunchRobotIp } from '../../utils/cidr.js';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail, sendVerificationEmail } from '../email/email.service.js';
 import { createTrialSubscriptionForUser } from '../subscription/subscription.service.js';
 import {
@@ -48,6 +49,7 @@ export async function registerUser(input: {
   phone?: string;
   referralCode?: string;
   firstUseAt?: string;
+  signupIp?: string;
 }): Promise<RegistrationResult> {
   const email = normalizeEmail(input.email);
   validateCredentials(email, input.password);
@@ -105,6 +107,8 @@ export async function registerUser(input: {
           passwordHash,
           role: 'WORKER',
           status: 'PENDING_EMAIL_VERIFICATION',
+          signupIp: input.signupIp || null,
+          isPrelaunchRobot: isPrelaunchRobotIp(input.signupIp, env.prelaunchRobotCidrs),
           appFirstUseAt,
           appSetting: {
             create: {}
@@ -184,15 +188,6 @@ export async function resendVerificationEmail(input: { email: string }): Promise
   });
   ensureVerificationEmailWasSent(emailSent);
 
-  await prisma.emailVerificationToken.updateMany({
-    where: {
-      userId: user.id,
-      id: { not: verification.id },
-      consumedAt: null
-    },
-    data: { consumedAt: new Date() }
-  });
-
   const registration = buildRegistrationResult(
     user,
     verification,
@@ -234,19 +229,15 @@ async function trySendVerificationEmail(input: {
   token: string;
 }): Promise<boolean> {
   try {
-    if (!isEmailDeliveryConfigured()) {
-      return false;
-    }
-
+    const configured = isEmailDeliveryConfigured();
     await Promise.race([
       sendVerificationEmail(input),
       new Promise<never>((_, reject) => {
         setTimeout(() => reject(new Error('Verification email delivery timed out')), 10000);
       })
     ]);
-    return true;
-  } catch (error) {
-    console.error('Verification email delivery failed', error);
+    return configured;
+  } catch {
     return false;
   }
 }
@@ -256,19 +247,15 @@ async function trySendPasswordResetEmail(input: {
   code: string;
 }): Promise<boolean> {
   try {
-    if (!isEmailDeliveryConfigured()) {
-      return false;
-    }
-
+    const configured = isEmailDeliveryConfigured();
     await Promise.race([
       sendPasswordResetEmail(input),
       new Promise<never>((_, reject) => {
         setTimeout(() => reject(new Error('Password reset email delivery timed out')), 10000);
       })
     ]);
-    return true;
-  } catch (error) {
-    console.error('Password reset email delivery failed', error);
+    return configured;
+  } catch {
     return false;
   }
 }
@@ -305,6 +292,7 @@ export async function loginWithSocialIdentity(input: {
   provider: SocialProvider;
   idToken: string;
   fullName?: string;
+  signupIp?: string;
 }, dependencies: {
   verifyToken?: typeof verifyIdentityToken;
 } = {}): Promise<SafeUser> {
@@ -357,6 +345,8 @@ export async function loginWithSocialIdentity(input: {
         passwordHash: await bcrypt.hash(randomBytes(32).toString('hex'), 12),
         role: 'WORKER',
         status: 'ACTIVE',
+        signupIp: input.signupIp || null,
+        isPrelaunchRobot: isPrelaunchRobotIp(input.signupIp, env.prelaunchRobotCidrs),
         emailVerifiedAt: now,
         appFirstUseAt: now,
         lastSeenAt: now,
@@ -560,6 +550,19 @@ export async function verifyEmail(input: {
   }
 
   return toSafeUser(verifiedUser);
+}
+
+export async function isAlreadyVerifiedEmailToken(token: string): Promise<boolean> {
+  if (!token) return false;
+  const verification = await prisma.emailVerificationToken.findUnique({
+    where: { tokenHash: hashVerificationValue(token) },
+    include: { user: { select: { status: true, emailVerifiedAt: true } } }
+  });
+  return Boolean(
+    verification?.consumedAt &&
+    verification.user.status === UserStatus.ACTIVE &&
+    verification.user.emailVerifiedAt
+  );
 }
 
 export function toSafeUser(user: User): SafeUser {

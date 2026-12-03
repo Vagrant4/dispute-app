@@ -288,6 +288,7 @@ export function renderAdminDashboardPage(): string {
           const items = [
             ['Active users', metrics.activeUsers],
             ['Pending verification', metrics.pendingUsers],
+            ['Pre-launch robots', metrics.prelaunchRobotUsers],
             ['Suspended', metrics.suspendedUsers],
             ['30-day active', metrics.monthlyActiveUsers],
             ['New users · 7d', metrics.newUsers7d],
@@ -321,7 +322,7 @@ export function renderAdminDashboardPage(): string {
             return '<article class="recent-row" data-user-id="' + user.id + '">' +
               '<div class="avatar">' + escapeHtml(initials) + '</div>' +
               '<div class="recent-user"><b>' + escapeHtml(name) + '</b><small>' + fmt(user.createdAt) + '</small></div>' +
-              '<div class="chips">' + userChips(user) + '</div></article>';
+              '<div class="chips">' + (user.isPrelaunchRobot ? '<span class="chip chip-test">Pre-launch robot</span>' : '') + userChips(user) + '</div></article>';
           }).join('') || '<p class="empty">No signups yet.</p>';
           document.querySelectorAll('#recent-signups [data-user-id]').forEach((row) => {
             row.addEventListener('click', () => openUser(row.dataset.userId));
@@ -332,7 +333,7 @@ export function renderAdminDashboardPage(): string {
               ? sub.status + (sub.trialEndsAt ? ' · trial ends ' + fmt(sub.trialEndsAt) : '')
               : 'NONE';
             const name = user.profile?.fullName || user.email;
-            return '<tr data-user-id="' + user.id + '"><td><b>' + escapeHtml(name) + '</b><br><small>' + escapeHtml(user.email) + '</small>' +
+            return '<tr data-user-id="' + user.id + '"><td><b>' + escapeHtml(name) + '</b><br><small>' + escapeHtml(user.email) + '</small>' + (user.isPrelaunchRobot ? '<br><span class="chip chip-test">Pre-launch robot</span>' : '') +
               '<div class="row-actions"><select aria-label="Choose account action">' +
                 '<option value="">Choose action</option>' +
                 (user.status === 'SUSPENDED'

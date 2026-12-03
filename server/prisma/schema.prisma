@@ -87,6 +87,8 @@ model User {
   emailVerifiedAt DateTime?
   appFirstUseAt   DateTime?
   lastSeenAt      DateTime?
+  signupIp        String?
+  isPrelaunchRobot Boolean @default(false)
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 

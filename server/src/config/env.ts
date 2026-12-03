@@ -25,7 +25,11 @@ type EnvSource = Partial<
     | 'SMTP_SECURE'
     | 'SMTP_USER'
     | 'SMTP_PASS'
+    | 'SMTP_FROM'
     | 'EMAIL_FROM'
+    | 'EMAIL_PROVIDER'
+    | 'RESEND_API_KEY'
+    | 'PRELAUNCH_ROBOT_CIDRS'
     | 'SUPPORT_EMAIL'
     | 'ADMIN_EMAILS'
     | 'TRIAL_DAYS'
@@ -77,13 +81,17 @@ export function createEnv(source: EnvSource = process.env) {
       }
     },
     email: {
+      provider: parseEmailProvider(source.EMAIL_PROVIDER),
       smtpHost: source.SMTP_HOST ?? '',
       smtpPort: Number(source.SMTP_PORT ?? 465),
       smtpSecure: parseBoolean(source.SMTP_SECURE, true),
       smtpUser: source.SMTP_USER ?? '',
       smtpPass: source.SMTP_PASS ?? '',
-      from: source.EMAIL_FROM ?? source.SMTP_USER ?? ''
+      from: source.EMAIL_FROM ?? '',
+      smtpFrom: source.SMTP_FROM ?? '',
+      resendApiKey: source.RESEND_API_KEY ?? ''
     },
+    prelaunchRobotCidrs: parseCidrCsv(source.PRELAUNCH_ROBOT_CIDRS),
     supportEmail: source.SUPPORT_EMAIL?.trim() || '',
     adminEmails: parseCsv(source.ADMIN_EMAILS),
     trialDays: parseTrialDays(source.TRIAL_DAYS),
@@ -108,6 +116,17 @@ export function createEnv(source: EnvSource = process.env) {
       appleAudiences: parseCsv(source.APPLE_OAUTH_AUDIENCES)
     }
   } as const;
+}
+
+function parseEmailProvider(value: string | undefined): 'smtp' | 'resend' {
+  return value?.trim().toLowerCase() === 'resend' ? 'resend' : 'smtp';
+}
+
+function parseCidrCsv(value: string | undefined): string[] {
+  return (value?.trim() || '64.233.160.0/19,66.249.64.0/19,74.125.0.0/16,192.178.0.0/16')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 export const env = createEnv();

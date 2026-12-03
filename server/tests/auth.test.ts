@@ -142,7 +142,7 @@ describe('auth API', () => {
     expect(profile?.phone).toBeNull();
   });
 
-  it('resends verification code without re-registering or changing the password', async () => {
+  it('keeps the original verification code valid when a new code is resent, then consumes both on success', async () => {
     const registered = await postJson('/auth/register', {
       email: 'worker@example.com',
       password: 'Password123!',
@@ -165,14 +165,15 @@ describe('auth API', () => {
       include: { emailVerificationTokens: true }
     });
     expect(storedUser?.emailVerificationTokens).toHaveLength(2);
-    expect(storedUser?.emailVerificationTokens.filter((token) => !token.consumedAt)).toHaveLength(1);
+    expect(storedUser?.emailVerificationTokens.filter((token) => !token.consumedAt)).toHaveLength(2);
 
     expect(
       (await postJson('/auth/verify-email', { email: 'worker@example.com', code: original.devVerificationCode })).status
-    ).toBe(400);
+    ).toBe(200);
     expect(
       (await postJson('/auth/verify-email', { email: 'worker@example.com', code: body.devVerificationCode })).status
-    ).toBe(200);
+    ).toBe(400);
+    expect((await prisma.emailVerificationToken.count({ where: { user: { email: 'worker@example.com' }, consumedAt: null } }))).toBe(0);
   });
 
   it('rejects an expired email verification code', async () => {
@@ -364,7 +365,15 @@ describe('auth API', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('text/html');
     expect(response.headers.get('set-cookie')).toContain('claimproof_session=');
-    expect(await response.text()).toContain('Email verified');
+    const verifiedPage = await response.text();
+    expect(verifiedPage).toContain('Email verified');
+    expect(verifiedPage).toContain('dispute://verified');
+    const alreadyUsed = await fetch(`${baseUrl}/auth/verify-email?token=${encodeURIComponent(registeredBody.devVerificationToken)}`);
+    expect(alreadyUsed.status).toBe(200);
+    const alreadyUsedPage = await alreadyUsed.text();
+    expect(alreadyUsedPage).toContain('Email already verified');
+    expect(alreadyUsedPage).toContain('dispute://login');
+    expect(alreadyUsedPage).not.toContain(registeredBody.devVerificationToken);
   });
 
   it('rejects login with the wrong password', async () => {

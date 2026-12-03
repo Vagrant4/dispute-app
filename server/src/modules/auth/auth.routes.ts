@@ -10,6 +10,7 @@ import { completeAppleAuthRelay, consumeAppleAuthRelayResult, startAppleAuthRela
 import { deleteAccountForAuthenticatedUser } from './accountDeletion.service.js';
 import {
   AuthServiceError,
+  isAlreadyVerifiedEmailToken,
   loginWithSocialIdentity,
   loginUser,
   registerUser,
@@ -33,7 +34,8 @@ authRouter.post('/register', accountActionLimiter, async (req, res, next) => {
       fullName: String(req.body?.fullName ?? ''),
       phone: String(req.body?.phone ?? ''),
       referralCode: req.body?.referralCode ? String(req.body.referralCode) : undefined,
-      firstUseAt: req.body?.firstUseAt ? String(req.body.firstUseAt) : undefined
+      firstUseAt: req.body?.firstUseAt ? String(req.body.firstUseAt) : undefined,
+      signupIp: req.ip
     });
     res.status(201).json(result);
   } catch (error) {
@@ -74,8 +76,13 @@ authRouter.get('/verify-email', credentialLimiter, async (req, res) => {
       token: req.query?.token ? String(req.query.token) : undefined
     });
     setAuthCookie(res, toAuthUser(user));
-    res.type('html').send(renderVerificationPage('Email verified', 'Your Dispute account is verified. You can return to the mobile app and log in.'));
+    res.type('html').send(renderVerificationPage('Email verified', 'Your Dispute account is verified. You can return to the mobile app and log in.', 'dispute://verified'));
   } catch (error) {
+    const token = req.query?.token ? String(req.query.token) : '';
+    if (await isAlreadyVerifiedEmailToken(token)) {
+      res.type('html').send(renderVerificationPage('Email already verified', 'Your DISPUTE account is already verified. Open the app and log in.'));
+      return;
+    }
     const statusCode = authErrorStatus(error) ?? 400;
     const message = error instanceof Error ? error.message : 'Verification failed.';
     res
@@ -112,7 +119,8 @@ authRouter.post('/social-login', credentialLimiter, async (req, res, next) => {
     const user = await loginWithSocialIdentity({
       provider,
       idToken: appleRelayResult ? await consumeAppleAuthRelayResult(appleRelayResult) : String(req.body?.idToken ?? ''),
-      fullName: req.body?.fullName ? String(req.body.fullName) : undefined
+      fullName: req.body?.fullName ? String(req.body.fullName) : undefined,
+      signupIp: req.ip
     });
     setAuthCookie(res, toAuthUser(user));
     const profile = await prisma.workerProfile.findUnique({ where: { userId: user.id } });
@@ -228,7 +236,7 @@ function toAuthUser(user: SafeUser): AuthUser {
   };
 }
 
-function renderVerificationPage(title: string, message: string): string {
+export function renderVerificationPage(title: string, message: string, openHref = 'dispute://login'): string {
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -242,6 +250,7 @@ function renderVerificationPage(title: string, message: string): string {
       .brand { color: #9cff16; font-weight: 800; letter-spacing: .02em; margin-bottom: 16px; }
       h1 { font-size: 34px; line-height: 1.05; margin: 0 0 16px; }
       p { color: #b8c2b3; font-size: 18px; line-height: 1.5; margin: 0; }
+      .button { display: inline-block; margin-top: 24px; background: #9cff16; color: #071006; font-weight: 800; text-decoration: none; padding: 12px 18px; border-radius: 10px; }
     </style>
   </head>
   <body>
@@ -250,6 +259,7 @@ function renderVerificationPage(title: string, message: string): string {
         <div class="brand">dispute</div>
         <h1>${escapeHtml(title)}</h1>
         <p>${escapeHtml(message)}</p>
+        <a class="button" href="${escapeHtml(openHref)}" aria-label="Open DISPUTE">Open DISPUTE</a>
       </section>
     </main>
   </body>

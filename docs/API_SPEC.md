@@ -12,7 +12,7 @@ All business endpoints require authentication unless noted. Every query must fil
 - `POST /auth/reset-password`
 - `POST /auth/logout`
 
-Registration creates a pending account. A six-digit emailed code activates the account and starts its three-day trial. Resending invalidates older verification codes. Authentication and recovery endpoints are rate-limited in production.
+Registration creates a pending account. A six-digit emailed code activates the account and starts its three-day trial. Resending mints a new code; earlier unexpired verification codes and links remain valid (up to the newest five live tokens) until one succeeds, then all are consumed. Authentication and recovery endpoints are rate-limited in production.
 
 ## Profile
 

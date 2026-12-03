@@ -22,6 +22,10 @@ You own these accounts; do not put secrets in chat.
 
 ## Render environment values
 
+## Resend verification-email switch and rollback
+
+Set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY` and `EMAIL_FROM=DISPUTE <no-reply@disputewho.com>` in Render to send verification and password-reset mail through Resend. The API uses Resend's REST endpoint and does not require a new npm dependency. To roll back without changing the production sender domain setting, set `EMAIL_PROVIDER=smtp`; SMTP then sends from `SMTP_FROM` when set, otherwise from the configured Gmail `SMTP_USER`.
+
 Set these in Render:
 
 ```text

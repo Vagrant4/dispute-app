@@ -49,8 +49,11 @@ adminRouter.get('/', (_req, res) => {
   res.type('html').send(renderAdminDashboardPage());
 });
 
-adminRouter.get('/metrics', async (_req, res, next) => {
+adminRouter.get('/metrics', async (req, res, next) => {
   try {
+    const includeRobots = String(req.query.includeRobots ?? '') === '1';
+    const userScope = includeRobots ? {} : { isPrelaunchRobot: false };
+    const subscriptionScope = includeRobots ? {} : { user: { is: { isPrelaunchRobot: false } } };
     const now = new Date();
     const sevenDaysAgo = addDays(now, -7);
     const thirtyDaysAgo = addDays(now, -30);
@@ -70,53 +73,61 @@ adminRouter.get('/metrics', async (_req, res, next) => {
       activeSubscriptions,
       pastDueSubscriptions,
       canceledSubscriptions,
-      activeRevenueRows
+      activeRevenueRows,
+      prelaunchRobotUsers
     ] = await Promise.all([
-      prisma.user.count(),
-      prisma.user.count({ where: { status: UserStatus.ACTIVE } }),
-      prisma.user.count({ where: { status: UserStatus.PENDING_EMAIL_VERIFICATION } }),
-      prisma.user.count({ where: { status: UserStatus.SUSPENDED } }),
+      prisma.user.count({ where: userScope }),
+      prisma.user.count({ where: { ...userScope, status: UserStatus.ACTIVE } }),
+      prisma.user.count({ where: { ...userScope, status: UserStatus.PENDING_EMAIL_VERIFICATION } }),
+      prisma.user.count({ where: { ...userScope, status: UserStatus.SUSPENDED } }),
       prisma.user.count({
         where: {
           status: UserStatus.ACTIVE,
+          ...userScope,
           lastSeenAt: { gte: thirtyDaysAgo }
         }
       }),
-      prisma.user.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
-      prisma.user.count({ where: { createdAt: { gte: thirtyDaysAgo } } }),
+      prisma.user.count({ where: { ...userScope, createdAt: { gte: sevenDaysAgo } } }),
+      prisma.user.count({ where: { ...userScope, createdAt: { gte: thirtyDaysAgo } } }),
       prisma.userSubscription.count({
         where: {
           status: SubscriptionStatus.TRIALING,
+          ...subscriptionScope,
           trialEndsAt: { gt: now }
         }
       }),
       prisma.userSubscription.count({
         where: {
           status: SubscriptionStatus.TRIALING,
+          ...subscriptionScope,
           trialEndsAt: { gt: now, lte: sevenDaysAhead }
         }
       }),
       prisma.userSubscription.count({
         where: {
           status: SubscriptionStatus.TRIALING,
+          ...subscriptionScope,
           trialEndsAt: { lte: now }
         }
       }),
       prisma.userSubscription.count({
         where: {
           status: SubscriptionStatus.ACTIVE,
+          ...subscriptionScope,
           currentPeriodEnd: { gt: now }
         }
       }),
-      prisma.userSubscription.count({ where: { status: SubscriptionStatus.PAST_DUE } }),
-      prisma.userSubscription.count({ where: { status: SubscriptionStatus.CANCELED } }),
+      prisma.userSubscription.count({ where: { ...subscriptionScope, status: SubscriptionStatus.PAST_DUE } }),
+      prisma.userSubscription.count({ where: { ...subscriptionScope, status: SubscriptionStatus.CANCELED } }),
       prisma.userSubscription.findMany({
         where: {
           status: SubscriptionStatus.ACTIVE,
+          ...subscriptionScope,
           currentPeriodEnd: { gt: now }
         },
         select: { monthlyRecurringCents: true, currency: true }
-      })
+      }),
+      prisma.user.count({ where: { isPrelaunchRobot: true } })
     ]);
 
     const mrrByCurrency = activeRevenueRows.reduce<Record<string, number>>((summary, row) => {
@@ -143,6 +154,8 @@ adminRouter.get('/metrics', async (_req, res, next) => {
         activeSubscriptions,
         pastDueSubscriptions,
         canceledSubscriptions,
+        prelaunchRobotUsers,
+        includeRobots,
         paidConversionRate,
         mrrByCurrency,
         defaultTrialDays: trialDays,
@@ -566,6 +579,7 @@ function toAdminUserSummary(user: any) {
     lastSeenAt: user.lastSeenAt,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
+    isPrelaunchRobot: user.isPrelaunchRobot,
     profile: user.profile
       ? {
           fullName: user.profile.fullName,

@@ -31,6 +31,14 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      # Set EMAIL_PROVIDER=resend to use the Resend REST API; smtp is the rollback setting.
+      - key: EMAIL_PROVIDER
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      # Optional comma-separated IPv4 CIDRs for Play pre-launch robots.
+      - key: PRELAUNCH_ROBOT_CIDRS
+        sync: false
       - key: ADMIN_EMAILS
         sync: false
       - key: STRIPE_BILLING_MODE
