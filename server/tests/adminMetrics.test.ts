@@ -135,13 +135,20 @@ describe('admin metrics API', () => {
         emailVerifiedAt: now
       }
     });
-    await prisma.user.create({
-      data: {
-        email: 'robot@example.com',
-        passwordHash: 'hash',
-        status: 'PENDING_EMAIL_VERIFICATION',
-        isPrelaunchRobot: true
-      }
+    const robot = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '66.249.88.40',
+        'X-Forwarded-For': '172.70.1.1'
+      },
+      body: JSON.stringify({
+        email: 'robot@example.com', password: 'Password123!', fullName: 'Robot Visitor', phone: '+65 9000 0012'
+      })
+    });
+    expect(robot.status).toBe(201);
+    await expect(prisma.user.findUnique({ where: { email: 'robot@example.com' } })).resolves.toMatchObject({
+      signupIp: '66.249.88.40', isPrelaunchRobot: true
     });
 
     const plan = await prisma.subscriptionPlan.findFirstOrThrow({

@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { prisma } from '../../db/prisma.js';
 import { clearAuthCookie, setAuthCookie, type AuthUser } from '../../middleware/auth.js';
 import { requireUser } from '../../middleware/requireUser.js';
+import { getClientIp } from '../../utils/clientIp.js';
 import { escapeHtml } from '../../utils/html.js';
 import { ACCOUNT_DELETION_CONFIRMATION } from './accountDeletion.constants.js';
 import { completeAppleAuthRelay, consumeAppleAuthRelayResult, startAppleAuthRelay } from './appleAuthRelay.service.js';
@@ -35,7 +36,7 @@ authRouter.post('/register', accountActionLimiter, async (req, res, next) => {
       phone: String(req.body?.phone ?? ''),
       referralCode: req.body?.referralCode ? String(req.body.referralCode) : undefined,
       firstUseAt: req.body?.firstUseAt ? String(req.body.firstUseAt) : undefined,
-      signupIp: req.ip
+      signupIp: getClientIp(req)
     });
     res.status(201).json(result);
   } catch (error) {
@@ -120,7 +121,7 @@ authRouter.post('/social-login', credentialLimiter, async (req, res, next) => {
       provider,
       idToken: appleRelayResult ? await consumeAppleAuthRelayResult(appleRelayResult) : String(req.body?.idToken ?? ''),
       fullName: req.body?.fullName ? String(req.body.fullName) : undefined,
-      signupIp: req.ip
+      signupIp: getClientIp(req)
     });
     setAuthCookie(res, toAuthUser(user));
     const profile = await prisma.workerProfile.findUnique({ where: { userId: user.id } });

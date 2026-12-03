@@ -213,29 +213,52 @@ describe('auth API', () => {
     expect((await fetch(`${baseUrl}/auth/verify-email?token=${encodeURIComponent(tokens.at(-1)!)}`)).status).toBe(200);
   });
 
-  it('records pre-launch robots from forwarded registration IPs without classifying ordinary visitors', async () => {
+  it('records pre-launch robots from CF-Connecting-IP and keeps XFF-only fallback behaviour', async () => {
     const robot = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '66.249.88.40' },
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '66.249.88.40',
+        'X-Forwarded-For': '172.70.1.1'
+      },
       body: JSON.stringify({
         email: 'robot@example.com', password: 'Password123!', fullName: 'Robot Visitor', phone: '+65 9000 0012'
       })
     });
     const human = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '124.246.126.215' },
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': 'not-an-ip',
+        'X-Forwarded-For': '124.246.126.215'
+      },
       body: JSON.stringify({
         email: 'human@example.com', password: 'Password123!', fullName: 'Human Visitor', phone: '+65 9000 0013'
+      })
+    });
+    const trueClientRobot = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'True-Client-IP': '74.125.1.1',
+        'X-Forwarded-For': '172.70.1.1'
+      },
+      body: JSON.stringify({
+        email: 'true-client-robot@example.com', password: 'Password123!', fullName: 'True Client Robot', phone: '+65 9000 0015'
       })
     });
 
     expect(robot.status).toBe(201);
     expect(human.status).toBe(201);
+    expect(trueClientRobot.status).toBe(201);
     await expect(prisma.user.findUnique({ where: { email: 'robot@example.com' } })).resolves.toMatchObject({
       signupIp: '66.249.88.40', isPrelaunchRobot: true
     });
     await expect(prisma.user.findUnique({ where: { email: 'human@example.com' } })).resolves.toMatchObject({
       signupIp: '124.246.126.215', isPrelaunchRobot: false
+    });
+    await expect(prisma.user.findUnique({ where: { email: 'true-client-robot@example.com' } })).resolves.toMatchObject({
+      signupIp: '74.125.1.1', isPrelaunchRobot: true
     });
   });
 
