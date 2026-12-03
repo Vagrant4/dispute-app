@@ -174,6 +174,69 @@ describe('auth API', () => {
       (await postJson('/auth/verify-email', { email: 'worker@example.com', code: body.devVerificationCode })).status
     ).toBe(400);
     expect((await prisma.emailVerificationToken.count({ where: { user: { email: 'worker@example.com' }, consumedAt: null } }))).toBe(0);
+
+    const secondRegistered = await postJson('/auth/register', {
+      email: 'new-code@example.com',
+      password: 'Password123!',
+      fullName: 'New Code Worker',
+      phone: '+65 9000 0011'
+    });
+    const secondOriginal = await jsonBody<AuthUserResponse>(secondRegistered);
+    const secondResend = await jsonBody<AuthUserResponse>(
+      await postJson('/auth/resend-verification', { email: 'new-code@example.com' })
+    );
+    expect(secondResend.devVerificationCode).not.toBe(secondOriginal.devVerificationCode);
+    expect(
+      (await postJson('/auth/verify-email', { email: 'new-code@example.com', code: secondResend.devVerificationCode })).status
+    ).toBe(200);
+    expect((await prisma.emailVerificationToken.count({ where: { user: { email: 'new-code@example.com' }, consumedAt: null } }))).toBe(0);
+  });
+
+  it('keeps only the five newest verification links live after repeated resends', async () => {
+    const registered = await jsonBody<AuthUserResponse>(await postJson('/auth/register', {
+      email: 'five-links@example.com',
+      password: 'Password123!',
+      fullName: 'Five Links Worker',
+      phone: '+65 9000 0014'
+    }));
+    const tokens = [registered.devVerificationToken];
+    for (let resend = 0; resend < 5; resend += 1) {
+      const response = await postJson('/auth/resend-verification', { email: 'five-links@example.com' });
+      expect(response.status).toBe(200);
+      tokens.push((await jsonBody<AuthUserResponse>(response)).devVerificationToken);
+    }
+
+    expect(await prisma.emailVerificationToken.count({
+      where: { user: { email: 'five-links@example.com' }, consumedAt: null }
+    })).toBe(5);
+    expect((await fetch(`${baseUrl}/auth/verify-email?token=${encodeURIComponent(tokens[0])}`)).status).toBe(400);
+    expect((await fetch(`${baseUrl}/auth/verify-email?token=${encodeURIComponent(tokens.at(-1)!)}`)).status).toBe(200);
+  });
+
+  it('records pre-launch robots from forwarded registration IPs without classifying ordinary visitors', async () => {
+    const robot = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '66.249.88.40' },
+      body: JSON.stringify({
+        email: 'robot@example.com', password: 'Password123!', fullName: 'Robot Visitor', phone: '+65 9000 0012'
+      })
+    });
+    const human = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '124.246.126.215' },
+      body: JSON.stringify({
+        email: 'human@example.com', password: 'Password123!', fullName: 'Human Visitor', phone: '+65 9000 0013'
+      })
+    });
+
+    expect(robot.status).toBe(201);
+    expect(human.status).toBe(201);
+    await expect(prisma.user.findUnique({ where: { email: 'robot@example.com' } })).resolves.toMatchObject({
+      signupIp: '66.249.88.40', isPrelaunchRobot: true
+    });
+    await expect(prisma.user.findUnique({ where: { email: 'human@example.com' } })).resolves.toMatchObject({
+      signupIp: '124.246.126.215', isPrelaunchRobot: false
+    });
   });
 
   it('rejects an expired email verification code', async () => {
@@ -368,12 +431,20 @@ describe('auth API', () => {
     const verifiedPage = await response.text();
     expect(verifiedPage).toContain('Email verified');
     expect(verifiedPage).toContain('dispute://verified');
+    expect(verifiedPage).toContain('Open DISPUTE');
     const alreadyUsed = await fetch(`${baseUrl}/auth/verify-email?token=${encodeURIComponent(registeredBody.devVerificationToken)}`);
     expect(alreadyUsed.status).toBe(200);
     const alreadyUsedPage = await alreadyUsed.text();
     expect(alreadyUsedPage).toContain('Email already verified');
     expect(alreadyUsedPage).toContain('dispute://login');
     expect(alreadyUsedPage).not.toContain(registeredBody.devVerificationToken);
+
+    const invalidToken = 'invalid-verification-token';
+    const invalid = await fetch(`${baseUrl}/auth/verify-email?token=${invalidToken}`);
+    expect(invalid.status).toBe(400);
+    const invalidPage = await invalid.text();
+    expect(invalidPage).toContain('dispute://login');
+    expect(invalidPage).not.toContain(invalidToken);
   });
 
   it('rejects login with the wrong password', async () => {

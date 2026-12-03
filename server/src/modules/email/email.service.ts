@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 import { env } from '../../config/env.js';
-import { emailErrorMessage, maskEmailAddress } from '../../utils/email.js';
+import { maskEmailAddress } from '../../utils/email.js';
 
 export interface VerificationEmailInput {
   to: string;
@@ -87,7 +87,7 @@ async function sendEmail(
     logEmailAttempt({ kind, provider, outcome: 'sent', to, messageId: result.messageId, ms: Date.now() - startedAt });
     return result;
   } catch (error) {
-    logEmailAttempt({ kind, provider, outcome: 'failed', to, messageId: null, ms: Date.now() - startedAt, error: emailErrorMessage(error) });
+    logEmailAttempt({ kind, provider, outcome: 'failed', to, messageId: null, ms: Date.now() - startedAt });
     throw error;
   }
 }
@@ -101,8 +101,11 @@ async function sendWithSmtp(message: { to: string; subject: string; text: string
 async function sendWithResend(message: { to: string; subject: string; text: string; html: string }): Promise<EmailDeliveryResult> {
   const response = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${env.email.resendApiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: env.email.from.trim() || 'DISPUTE <no-reply@disputewho.com>', to: [message.to], subject: message.subject, text: message.text, html: message.html }) });
   const payload = await response.json().catch(() => ({})) as { id?: unknown; name?: unknown; message?: unknown };
-  if (!response.ok) throw new Error(`Resend email request failed (${response.status}): ${String(payload.name ?? 'Error')} ${String(payload.message ?? '')}`.trim());
-  return { provider: 'resend', messageId: typeof payload.id === 'string' ? payload.id : null };
+  if (!response.ok) throw new Error(`Resend email request failed (${response.status})`);
+  if (typeof payload.id !== 'string' || !payload.id.trim()) {
+    throw new Error('Resend email response did not include a message ID');
+  }
+  return { provider: 'resend', messageId: payload.id };
 }
 
 function smtpFromAddress(): string {
@@ -114,7 +117,7 @@ function smtpFromAddress(): string {
   return configuredAddress.toLowerCase() === smtpAddress.toLowerCase() ? configured : `Dispute <${smtpAddress}>`;
 }
 
-function logEmailAttempt(input: { kind: 'verification' | 'password_reset'; provider: 'smtp' | 'resend'; outcome: 'sent' | 'failed' | 'not_configured'; to: string; messageId: string | null; ms: number; error?: string }): void {
-  const entry = JSON.stringify({ event: 'email.send', kind: input.kind, provider: input.provider, outcome: input.outcome, to: maskEmailAddress(input.to), messageId: input.messageId, ms: input.ms, ...(input.error ? { error: input.error } : {}) });
+function logEmailAttempt(input: { kind: 'verification' | 'password_reset'; provider: 'smtp' | 'resend'; outcome: 'sent' | 'failed' | 'not_configured'; to: string; messageId: string | null; ms: number }): void {
+  const entry = JSON.stringify({ event: 'email.send', kind: input.kind, provider: input.provider, outcome: input.outcome, to: maskEmailAddress(input.to), messageId: input.messageId, ms: input.ms });
   if (input.outcome === 'sent') console.log(entry); else console.error(entry);
 }

@@ -26,6 +26,8 @@ interface AdminMetricsResponse {
     trialingSubscriptions: number;
     defaultTrialDays: number;
     mrrByCurrency: Record<string, number>;
+    prelaunchRobotUsers: number;
+    includeRobots: boolean;
   };
 }
 
@@ -133,6 +135,14 @@ describe('admin metrics API', () => {
         emailVerifiedAt: now
       }
     });
+    await prisma.user.create({
+      data: {
+        email: 'robot@example.com',
+        passwordHash: 'hash',
+        status: 'PENDING_EMAIL_VERIFICATION',
+        isPrelaunchRobot: true
+      }
+    });
 
     const plan = await prisma.subscriptionPlan.findFirstOrThrow({
       where: { subscriptions: { some: { userId: admin.id } } }
@@ -176,8 +186,18 @@ describe('admin metrics API', () => {
       monthlyActiveUsers: 2,
       activeSubscriptions: 1,
       trialingSubscriptions: 2,
+      prelaunchRobotUsers: 1,
+      includeRobots: false,
       defaultTrialDays: 30,
       mrrByCurrency: { SGD: 1900 }
+    });
+
+    const includingRobots = await fetch(`${baseUrl}/admin/metrics?includeRobots=1`, {
+      headers: { Cookie: admin.cookie }
+    });
+    expect(includingRobots.status).toBe(200);
+    expect(await jsonBody<AdminMetricsResponse>(includingRobots)).toMatchObject({
+      metrics: { totalUsers: 6, pendingUsers: 2, prelaunchRobotUsers: 1, includeRobots: true }
     });
   });
 

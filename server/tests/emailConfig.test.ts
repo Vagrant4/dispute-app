@@ -9,6 +9,7 @@ describe('email SMTP configuration', () => {
     });
 
     expect(env.email).toMatchObject({
+      provider: 'smtp',
       smtpHost: '',
       smtpPort: 465,
       smtpSecure: true,
@@ -16,6 +17,18 @@ describe('email SMTP configuration', () => {
       smtpPass: '',
       from: ''
     });
+  });
+
+  it('selects Resend only when EMAIL_PROVIDER is explicitly set and requires its API key', () => {
+    const smtp = createEnv({ NODE_ENV: 'development', JWT_SECRET: 'test-secret' });
+    const resendWithoutKey = createEnv({
+      NODE_ENV: 'development',
+      JWT_SECRET: 'test-secret',
+      EMAIL_PROVIDER: 'resend'
+    });
+
+    expect(smtp.email.provider).toBe('smtp');
+    expect(resendWithoutKey.email).toMatchObject({ provider: 'resend', resendApiKey: '' });
   });
 
   it('accepts Gmail SMTP app-password settings for verification email tests', () => {

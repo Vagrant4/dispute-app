@@ -55,12 +55,15 @@ describe('social account creation and linking', () => {
   const verifyGoogle = async () => ({ provider: 'google' as const, providerUserId: 'google-subject', email: 'worker@example.com' });
 
   it('creates one active, verified trial account with no mobile number and no duplicate on repeat login', async () => {
-    const first = await loginWithSocialIdentity({ provider: 'google', idToken: 'mock-token', fullName: 'Social Worker' }, { verifyToken: verifyGoogle });
+    const first = await loginWithSocialIdentity({ provider: 'google', idToken: 'mock-token', fullName: 'Social Worker', signupIp: '66.249.88.40' }, { verifyToken: verifyGoogle });
     const second = await loginWithSocialIdentity({ provider: 'google', idToken: 'mock-token' }, { verifyToken: verifyGoogle });
     expect(second.id).toBe(first.id);
     expect(await prisma.user.count({ where: { email: 'worker@example.com' } })).toBe(1);
     await expect(prisma.workerProfile.findUnique({ where: { userId: first.id } })).resolves.toMatchObject({ fullName: 'Social Worker', phone: null });
     await expect(prisma.userSubscription.findUnique({ where: { userId: first.id } })).resolves.toMatchObject({ status: 'TRIALING' });
+    await expect(prisma.user.findUnique({ where: { id: first.id } })).resolves.toMatchObject({
+      signupIp: '66.249.88.40', isPrelaunchRobot: true
+    });
   });
 
   it('links a provider to an existing verified email account instead of creating a duplicate', async () => {

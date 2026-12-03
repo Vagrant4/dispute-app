@@ -228,35 +228,33 @@ async function trySendVerificationEmail(input: {
   code: string;
   token: string;
 }): Promise<boolean> {
-  try {
-    const configured = isEmailDeliveryConfigured();
-    await Promise.race([
-      sendVerificationEmail(input),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('Verification email delivery timed out')), 10000);
-      })
-    ]);
-    return configured;
-  } catch {
-    return false;
-  }
+  return tryEmailDelivery(() => sendVerificationEmail(input), 'Verification email delivery timed out');
 }
 
 async function trySendPasswordResetEmail(input: {
   to: string;
   code: string;
 }): Promise<boolean> {
+  return tryEmailDelivery(() => sendPasswordResetEmail(input), 'Password reset email delivery timed out');
+}
+
+async function tryEmailDelivery(
+  send: () => Promise<unknown>, timeoutMessage: string
+): Promise<boolean> {
+  const configured = isEmailDeliveryConfigured();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    const configured = isEmailDeliveryConfigured();
     await Promise.race([
-      sendPasswordResetEmail(input),
+      send(),
       new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('Password reset email delivery timed out')), 10000);
+        timeout = setTimeout(() => reject(new Error(timeoutMessage)), 10000);
       })
     ]);
     return configured;
   } catch {
     return false;
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
 }
 
@@ -616,13 +614,29 @@ async function createEmailVerification(userId: string): Promise<{ id: string; to
   const code = String(Math.floor(100000 + Math.random() * 900000));
   const expiresAt = new Date(Date.now() + 1000 * 60 * 30);
 
-  const record = await prisma.emailVerificationToken.create({
-    data: {
-      userId,
-      tokenHash: hashVerificationValue(token),
-      codeHash: await bcrypt.hash(code, 12),
-      expiresAt
+  const codeHash = await bcrypt.hash(code, 12);
+  const record = await prisma.$transaction(async (tx) => {
+    const created = await tx.emailVerificationToken.create({
+      data: {
+        userId,
+        tokenHash: hashVerificationValue(token),
+        codeHash,
+        expiresAt
+      }
+    });
+    const excessTokens = await tx.emailVerificationToken.findMany({
+      where: { userId, consumedAt: null },
+      orderBy: { createdAt: 'desc' },
+      skip: 5,
+      select: { id: true }
+    });
+    if (excessTokens.length > 0) {
+      await tx.emailVerificationToken.updateMany({
+        where: { id: { in: excessTokens.map((item) => item.id) } },
+        data: { consumedAt: new Date() }
+      });
     }
+    return created;
   });
 
   return { id: record.id, token, code };
